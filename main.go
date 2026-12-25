@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,10 @@ var timeout int
 var verbose bool
 var enableIPv6 bool
 var url string
+var repeat int
+var jsonOut string
+var popularFile string
+var cdnASNDBFile string
 
 func main() {
 	_ = os.Unsetenv("ALL_PROXY")
@@ -38,6 +43,10 @@ func main() {
 	flag.BoolVar(&enableIPv6, "46", false, "Enable IPv6 in additional to IPv4")
 	flag.StringVar(&url, "url", "", "Crawl the domain list from a URL, "+
 		"e.g. https://launchpad.net/ubuntu/+archivemirrors")
+	flag.IntVar(&repeat, "repeat", 1, "TLS handshake repetitions for median latency (recommended: 3)")
+	flag.StringVar(&jsonOut, "json", "", "Output structured results as JSON to this file (use - for stdout)")
+	flag.StringVar(&popularFile, "popular-domains", "", "Override the built-in popular domain list with a file")
+	flag.StringVar(&cdnASNDBFile, "asn-mmdb", "", "Optional MaxMind ASN mmdb file for ASN lookup")
 	flag.Parse()
 	if verbose {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
@@ -54,6 +63,7 @@ func main() {
 		return
 	}
 	outWriter := io.Discard
+	var csvFile *os.File
 	if out != "" {
 		f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 		if err != nil {
@@ -61,8 +71,25 @@ func main() {
 			return
 		}
 		defer f.Close()
-		_, _ = f.WriteString("IP,ORIGIN,TLS,ALPN,CURVE,CERT_LENGTH,CERT_SIGNATURE,CERT_PUBLICKEY,CERT_DOMAIN,CERT_ISSUER,GEO_CODE\n")
+		_, _ = f.WriteString(CSVHeader)
 		outWriter = f
+		csvFile = f
+	}
+	var jsonFile *os.File
+	jsonWriter := io.Discard
+	if jsonOut != "" {
+		if jsonOut == "-" {
+			jsonWriter = os.Stdout
+		} else {
+			f, err := os.OpenFile(jsonOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+			if err != nil {
+				slog.Error("Error opening JSON file", "path", jsonOut)
+				return
+			}
+			defer f.Close()
+			jsonFile = f
+			jsonWriter = f
+		}
 	}
 	var hostChan <-chan Host
 	if addr != "" {
@@ -99,13 +126,42 @@ func main() {
 	}
 	outCh := OutWriter(outWriter)
 	defer close(outCh)
-	geo := NewGeo()
+	geo = NewGeo()
+	asnDB := NewASNDB(cdnASNDBFile)
+	popular := popularDomains
+	if popularFile != "" {
+		list, err := loadPopularDomains(popularFile)
+		if err != nil {
+			slog.Error("Error reading popular domains file", "path", popularFile, "err", err)
+			return
+		}
+		popular = list
+	}
+	cfg := ScanConfig{
+		Port:           port,
+		Timeout:        timeout,
+		Repeat:         repeat,
+		ASNDB:          asnDB,
+		PopularDomains: popular,
+		Resolver:       newCachedResolver(),
+	}
+	var resultsMu sync.Mutex
+	var results []Result
 	var wg sync.WaitGroup
 	wg.Add(thread)
 	for i := 0; i < thread; i++ {
 		go func() {
 			for ip := range hostChan {
-				ScanTLS(ip, outCh, geo)
+				result := ScanTarget(ip, cfg)
+				outCh <- result.CSVRow()
+				if jsonOut != "" {
+					resultsMu.Lock()
+					results = append(results, result)
+					resultsMu.Unlock()
+				}
+				fmt.Printf("%s feasible=%v score=%d cdn=%s reason=%s\n",
+					result.Origin, result.Feasible, result.Score, result.CDN.Level,
+					firstReason(result.Reasons))
 			}
 			wg.Done()
 		}()
@@ -113,5 +169,23 @@ func main() {
 	t := time.Now()
 	slog.Info("Started all scanning threads", "time", t)
 	wg.Wait()
+	if csvFile != nil {
+		csvFile.Sync()
+	}
+	if jsonFile != nil {
+		if err := writeJSON(jsonWriter, results); err != nil {
+			slog.Error("Error writing JSON", "err", err)
+		} else {
+			jsonFile.Sync()
+		}
+	}
 	slog.Info("Scanning completed", "time", time.Now(), "elapsed", time.Since(t).String())
 }
+
+func firstReason(reasons []string) string {
+	if len(reasons) == 0 {
+		return "ok"
+	}
+	return reasons[0]
+}
+
