@@ -125,7 +125,7 @@ func ScanTarget(host Host, cfg ScanConfig) Result {
 	if len(handshakeTimes)%2 == 0 {
 		median = (handshakeTimes[len(handshakeTimes)/2-1] + handshakeTimes[len(handshakeTimes)/2]) / 2
 	}
-	result.HandshakeLatency = strconv.FormatFloat(median, 'f', 2, 64)
+	result.HandshakeLatency = median
 	result.TLS = extractTLSInfo(host.Origin, lastState)
 
 	transport := &http.Transport{
@@ -160,4 +160,3 @@ func ScanTarget(host Host, cfg ScanConfig) Result {
 }
 
 var geo *Geo
-

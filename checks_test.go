@@ -153,19 +153,19 @@ func TestScoreClampedAndHardFailureNotFeasible(t *testing.T) {
 
 func TestCDNDetectionSignals(t *testing.T) {
 	evidence, level := detectCNAMEEvidence([]string{"titech-www-top.trafficmanager.net", "g-www.jim.titech.ac.jp"})
-	if level != cdnSuspected || len(evidence) != 1 {
-		t.Fatalf("trafficmanager: level=%s evidence=%v", level, evidence)
+	if level != cdnNone || len(evidence) != 1 {
+		t.Fatalf("trafficmanager alone: level=%s evidence=%v", level, evidence)
 	}
 	evidence, level = detectCNAMEEvidence([]string{"lvxy9hm.ng.impervadns.net"})
 	if level != cdnConfirmed || !strings.Contains(evidence[0], "impervadns") {
 		t.Fatalf("impervadns: level=%s evidence=%v", level, evidence)
 	}
 	evidence, level = detectCNAMEEvidence([]string{"sundry-star-net-geo.trafficmanager.net", "download.prss.microsoft.com.akamaized.net", "a308.dscd.akamai.net"})
-	if level != cdnConfirmed || len(evidence) == 0 {
+	if level != cdnConfirmed || len(evidence) != 3 {
 		t.Fatalf("weak+strong CNAME evidence: level=%s evidence=%v", level, evidence)
 	}
 	joined := strings.Join(evidence, " | ")
-	if !strings.Contains(joined, "trafficmanager") || !strings.Contains(joined, "akamai.net") {
+	if !strings.Contains(joined, "akamai.net") || !strings.Contains(joined, "trafficmanager") {
 		t.Fatalf("expected both weak and strong CNAME evidence: %v", evidence)
 	}
 
@@ -219,12 +219,12 @@ func TestCertMatchingAndTLSInfo(t *testing.T) {
 		t.Fatal("wildcard SAN should not match multi-label subdomain")
 	}
 	state := tls.ConnectionState{
-		Version: tls.VersionTLS13,
+		Version:            tls.VersionTLS13,
 		NegotiatedProtocol: "h2",
 		PeerCertificates: []*x509.Certificate{{
-			Subject:   pkix.Name{CommonName: "imperva.com"},
-			DNSNames:  []string{"imperva.com", "*.cityu.edu.hk"},
-			NotAfter:  time.Now().Add(30 * 24 * time.Hour),
+			Subject:  pkix.Name{CommonName: "imperva.com"},
+			DNSNames: []string{"imperva.com", "*.cityu.edu.hk"},
+			NotAfter: time.Now().Add(30 * 24 * time.Hour),
 		}},
 	}
 	info := extractTLSInfo("www.cityu.edu.hk", state)

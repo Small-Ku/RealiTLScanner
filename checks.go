@@ -94,18 +94,18 @@ var popularDomains = []string{
 }
 
 type TLSInfo struct {
-	Version          string   `json:"version"`
-	ALPN             string   `json:"alpn"`
-	Curve            string   `json:"curve"`
-	CertDomains      []string `json:"cert_domains"`
-	CertSANMatch     bool     `json:"cert_san_match"`
-	CertIssuer       string   `json:"cert_issuer"`
-	CertChainLength  int      `json:"cert_chain_length"`
-	CertBytes        int      `json:"cert_bytes"`
-	CertSignature    string   `json:"cert_signature"`
-	CertPublicKey    string   `json:"cert_publickey"`
-	CertExpiry       string   `json:"cert_expiry"`
-	CertDaysRemaining int     `json:"cert_days_remaining"`
+	Version           string   `json:"version"`
+	ALPN              string   `json:"alpn"`
+	Curve             string   `json:"curve"`
+	CertDomains       []string `json:"cert_domains"`
+	CertSANMatch      bool     `json:"cert_san_match"`
+	CertIssuer        string   `json:"cert_issuer"`
+	CertChainLength   int      `json:"cert_chain_length"`
+	CertBytes         int      `json:"cert_bytes"`
+	CertSignature     string   `json:"cert_signature"`
+	CertPublicKey     string   `json:"cert_publickey"`
+	CertExpiry        string   `json:"cert_expiry"`
+	CertDaysRemaining int      `json:"cert_days_remaining"`
 }
 
 func (info TLSInfo) certDomain() string {
@@ -147,7 +147,7 @@ type Result struct {
 	CDN              CDNInfo     `json:"cdn"`
 	HTTP             HTTPInfo    `json:"http"`
 	Network          NetworkInfo `json:"network"`
-	HandshakeLatency string      `json:"handshake_latency_ms"`
+	HandshakeLatency float64     `json:"handshake_latency_ms"`
 	PopularDomain    bool        `json:"popular_domain"`
 	Error            string      `json:"error,omitempty"`
 }
@@ -244,16 +244,75 @@ func lookupASN(ip net.IP, resolver *cachedResolver, asnDB *ASNDB) (string, strin
 		return "", ""
 	}
 	for _, txt := range txts {
-		fields := strings.Split(txt, "|")
-		if len(fields) < 5 {
-			continue
-		}
-		asn := strings.TrimSpace(fields[0])
-		if _, err := strconv.Atoi(asn); err == nil {
-			return "AS" + asn, strings.TrimSpace(fields[4])
+		if asn, org := parseCymruASNRecord(txt); asn != "" {
+			if org == "" {
+				org = lookupCymruASNOrg(asn, resolver)
+			}
+			return asn, org
 		}
 	}
 	return "", ""
+}
+
+func lookupCymruASNOrg(asn string, resolver *cachedResolver) string {
+	number := strings.TrimPrefix(strings.ToUpper(asn), "AS")
+	if number == "" {
+		return ""
+	}
+	for _, txt := range resolver.LookupTXT("AS" + number + ".asn.cymru.com") {
+		fields := strings.Split(txt, "|")
+		if len(fields) < 5 || strings.TrimSpace(fields[0]) != number {
+			continue
+		}
+		org := strings.TrimSpace(strings.Join(fields[4:], "|"))
+		if org != "" && !isDateOnly(org) {
+			return org
+		}
+	}
+	return ""
+}
+
+func parseCymruASNRecord(txt string) (string, string) {
+	fields := strings.Split(txt, "|")
+	if len(fields) < 2 {
+		return "", ""
+	}
+	asn := strings.TrimSpace(fields[0])
+	if _, err := strconv.Atoi(asn); err != nil {
+		return "", ""
+	}
+	// Extended origin records end with the AS name. Ordinary origin records
+	// end at the allocation date, while AS lookup records have five fields.
+	if len(fields) >= 7 {
+		org := strings.TrimSpace(strings.Join(fields[6:], "|"))
+		if !isDateOnly(org) {
+			return "AS" + asn, org
+		}
+	} else if len(fields) == 5 && len(strings.TrimSpace(fields[1])) == 2 {
+		org := strings.TrimSpace(strings.Join(fields[4:], "|"))
+		if !isDateOnly(org) {
+			return "AS" + asn, org
+		}
+	}
+	return "AS" + asn, ""
+}
+
+func isDateOnly(value string) bool {
+	if len(value) != 10 {
+		return false
+	}
+	for i := 0; i < 10; i++ {
+		if i == 4 || i == 7 {
+			if value[i] != '-' {
+				return false
+			}
+			continue
+		}
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isKnownCDNASN(asn, org string) bool {
@@ -271,10 +330,8 @@ func isKnownCDNASN(asn, org string) bool {
 }
 
 func detectCNAMEEvidence(chain []string) ([]string, string) {
-	var evidence []string
-	strong := false
-	strongEvidence := ""
-	weakEvidence := ""
+	var strongEvidence []string
+	var weakEvidence []string
 	for _, name := range chain {
 		lower := strings.ToLower(name)
 		strongKeyword := ""
@@ -282,7 +339,6 @@ func detectCNAMEEvidence(chain []string) ([]string, string) {
 		for _, keyword := range cnameCDNSignals {
 			if strings.Contains(lower, keyword) {
 				if strongCNAMEKeywords[keyword] && !weakCNAMEKeywords[keyword] {
-					strong = true
 					strongKeyword = keyword
 				} else if weakKeyword == "" {
 					weakKeyword = keyword
@@ -290,24 +346,15 @@ func detectCNAMEEvidence(chain []string) ([]string, string) {
 			}
 		}
 		if strongKeyword != "" {
-			strongEvidence = "CNAME " + name + " matches " + strongKeyword
-		} else if weakKeyword != "" && weakEvidence == "" {
-			weakEvidence = "CNAME " + name + " matches " + weakKeyword
+			strongEvidence = append(strongEvidence, "CNAME "+name+" matches "+strongKeyword)
+		} else if weakKeyword != "" && len(weakEvidence) == 0 {
+			weakEvidence = append(weakEvidence, "CNAME "+name+" matches "+weakKeyword)
 		}
 	}
-	if strong {
-		evidence = append(evidence, strongEvidence)
+	if len(strongEvidence) > 0 {
+		return RemoveDuplicateStr(append(strongEvidence, weakEvidence...)), cdnConfirmed
 	}
-	if weakEvidence != "" {
-		evidence = append(evidence, weakEvidence)
-	}
-	if strong {
-		return RemoveDuplicateStr(evidence), cdnConfirmed
-	}
-	if len(evidence) > 0 {
-		return RemoveDuplicateStr(evidence), cdnSuspected
-	}
-	return evidence, cdnNone
+	return weakEvidence, cdnNone
 }
 
 func detectHeaderEvidence(headers map[string]string) ([]string, string) {
@@ -382,20 +429,40 @@ func detectCertDomainEvidence(origin, certDomain string) []string {
 
 func evaluateCDN(origin, certDomain string, chain []string, headers map[string]string, body string, asn, asnOrg string) CDNInfo {
 	evidence, level := detectCNAMEEvidence(chain)
+	strongSignals := level == cdnConfirmed
+	weakSignals := 0
+	if len(evidence) > 0 && level == cdnNone {
+		weakSignals++
+	}
 	headerEvidence, headerLevel := detectHeaderEvidence(headers)
 	evidence = append(evidence, headerEvidence...)
+	if headerLevel == cdnConfirmed {
+		strongSignals = true
+	} else if headerLevel == cdnSuspected {
+		weakSignals++
+	}
 	level = maxCDNLevel(level, headerLevel)
 	bodyEvidence, bodyLevel := detectBodyEvidence(body)
 	evidence = append(evidence, bodyEvidence...)
+	if bodyLevel == cdnConfirmed {
+		strongSignals = true
+	}
 	level = maxCDNLevel(level, bodyLevel)
 	certEvidence := detectCertDomainEvidence(origin, certDomain)
 	evidence = append(evidence, certEvidence...)
 	if len(certEvidence) > 0 {
+		strongSignals = true
 		level = maxCDNLevel(level, cdnConfirmed)
 	}
 	if isKnownCDNASN(asn, asnOrg) {
 		evidence = append(evidence, "ASN "+asn+" ("+asnOrg+") belongs to a known CDN/network provider")
+		strongSignals = true
 		level = maxCDNLevel(level, cdnConfirmed)
+	}
+	if !strongSignals && weakSignals >= 2 {
+		level = cdnSuspected
+	} else if !strongSignals {
+		level = cdnNone
 	}
 	evidence = RemoveDuplicateStr(evidence)
 	return CDNInfo{Level: level, Evidence: evidence}
@@ -494,12 +561,23 @@ func inspectHTTP(origin string, hostPort string, client *http.Client) (HTTPInfo,
 		info.RedirectTarget = resp.Header.Get("Location")
 	}
 	for key, values := range resp.Header {
-		if len(values) > 0 {
-			info.Headers[strings.ToLower(key)] = strings.Join(values, "; ")
+		lowerKey := strings.ToLower(key)
+		if !isCDNEvidenceHeader(lowerKey) || len(values) == 0 {
+			continue
 		}
+		info.Headers[lowerKey] = strings.Join(values, "; ")
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	return info, string(body)
+}
+
+func isCDNEvidenceHeader(key string) bool {
+	for _, rule := range headerCDNSignals {
+		if key == rule.header {
+			return true
+		}
+	}
+	return false
 }
 
 func evaluateResult(result Result) Result {
@@ -621,7 +699,7 @@ func (r Result) CSVRow() string {
 		quoteCSV(r.HTTP.Server),
 		r.TLS.CertExpiry,
 		strconv.Itoa(r.TLS.CertDaysRemaining),
-		r.HandshakeLatency,
+		strconv.FormatFloat(r.HandshakeLatency, 'f', 2, 64),
 		quoteCSV(strings.Join(r.Network.CNAMEChain, " -> ")),
 		quoteCSV(r.Network.ASN),
 		quoteCSV(r.Network.ASNOrg),
@@ -650,4 +728,3 @@ func writeJSON(w io.Writer, results []Result) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(results)
 }
-
