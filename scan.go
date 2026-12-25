@@ -150,7 +150,6 @@ func ScanTarget(host Host, cfg ScanConfig) Result {
 	result.CDN = evaluateCDN(
 		host.Origin,
 		result.TLS.certDomain(),
-		result.TLS.CertDomains,
 		result.Network.CNAMEChain,
 		result.HTTP.Headers,
 		body,

@@ -160,6 +160,14 @@ func TestCDNDetectionSignals(t *testing.T) {
 	if level != cdnConfirmed || !strings.Contains(evidence[0], "impervadns") {
 		t.Fatalf("impervadns: level=%s evidence=%v", level, evidence)
 	}
+	evidence, level = detectCNAMEEvidence([]string{"sundry-star-net-geo.trafficmanager.net", "download.prss.microsoft.com.akamaized.net", "a308.dscd.akamai.net"})
+	if level != cdnConfirmed || len(evidence) == 0 {
+		t.Fatalf("weak+strong CNAME evidence: level=%s evidence=%v", level, evidence)
+	}
+	joined := strings.Join(evidence, " | ")
+	if !strings.Contains(joined, "trafficmanager") || !strings.Contains(joined, "akamai.net") {
+		t.Fatalf("expected both weak and strong CNAME evidence: %v", evidence)
+	}
 
 	evidence, level = detectHeaderEvidence(map[string]string{
 		"x-served-by": "cache-hkg-vhhh8650082-HKG",
@@ -181,16 +189,15 @@ func TestCDNDetectionSignals(t *testing.T) {
 		t.Fatalf("incapsula body: level=%s evidence=%v", level, evidence)
 	}
 
-	certEvidence := detectCertDomainEvidence("www.cityu.edu.hk", "imperva.com", []string{"imperva.com", "*.lib.cityu.edu.hk"})
+	certEvidence := detectCertDomainEvidence("www.cityu.edu.hk", "imperva.com")
 	if len(certEvidence) != 1 {
 		t.Fatalf("imperva cert: %v", certEvidence)
 	}
-	certEvidence = detectCertDomainEvidence("www.cityu.edu.hk", "imperva.com", []string{"imperva.com", "*.cityu.edu.hk"})
-	if len(certEvidence) != 0 {
-		t.Fatalf("cert SAN matching origin should suppress mismatch: %v", certEvidence)
+	if len(detectCertDomainEvidence("hkust.edu.hk", "*.hkust.edu.hk")) != 0 {
+		t.Fatal("matching certificate CN should not be flagged")
 	}
 
-	cdn := evaluateCDN("www.cityu.edu.hk", "imperva.com", []string{"imperva.com"},
+	cdn := evaluateCDN("www.cityu.edu.hk", "imperva.com",
 		[]string{"lvxy9hm.ng.impervadns.net"}, map[string]string{"x-iinfo": "52-1"}, "", "AS19551", "Incapsula")
 	if cdn.Level != cdnConfirmed || len(cdn.Evidence) < 2 {
 		t.Fatalf("combined CDN: %+v", cdn)

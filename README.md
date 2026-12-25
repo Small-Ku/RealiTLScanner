@@ -85,7 +85,7 @@ If neither yields data, `ASN`/`ASN_ORG` stay empty without failing the scan. Cym
   - CNAME chain keywords: `cloudfront`, `fastly`, `akamai`, `cloudflare`, `impervadns`, `aaplimg`, `azureedge`, `cdn77`, `keycdn`, `stackpath`, `limelight`, `edgecast`, `gcdn`, `b-cdn`, `bunnycdn`, `sucuri`, `incapsula`, `imperva`, `adobeaemcloud`, `mlycdn`, `cdn`, `trafficmanager`, etc. `trafficmanager` and generic `cdn` are weak signals (`suspected`) unless corroborated by another signal.
   - HTTP headers: `server`, `cf-ray`, `x-served-by`, `x-cache`, `x-cache-hits`, `x-amz-cf-pop`, `x-amz-cf-id`, `x-cdn`, `x-iinfo`, `x-mly-id`, `x-mly-cache`, `x-akamai-*`, `via` containing `cloudfront`/`varnish`/`akamai`/`fastly`/`imperva`/`mly`.
   - HTTP body fingerprints for bot/CDN challenge pages (e.g. `_Incapsula_Resource`, Cloudflare verification), read up to 8 KiB.
-  - Certificate CN differing from the target registrable domain when no SAN matches the SNI (e.g. `imperva.com`).
+  - Certificate CN differing from the target registrable domain (e.g. `imperva.com` on `www.cityu.edu.hk`, even when the SAN list also contains the target domain).
   - IP ASN belonging to a known CDN provider.
   - `confirmed` is not a hard failure, but deducts heavily and adds a fallback abuse risk reason.
 - **HTTP behavior**: status code, redirect flag and target, `server` header. 403/404 are informational only (common on download CDNs).

@@ -28,8 +28,8 @@ var cnameCDNSignals = []string{
 	"azureedge", "cdn77", "keycdn", "stackpath", "limelight", "edgecast",
 	"gcdn", "b-cdn", "bunnycdn", "sucuri", "incapsula", "imperva",
 	"adobeaemcloud", "mlycdn", "fpb.telia", "cachefly", "netdna", "bonedns",
-	"instacdn", "lumen", "cloudns", "vsassets", "cdn", "edgekey", "edgesuite",
-	"trafficmanager",
+	"instacdn", "lumen", "cloudns", "vsassets", "edgekey", "edgesuite",
+	"akamaized", "akamai.net", "cdn", "trafficmanager",
 }
 
 var strongCNAMEKeywords = map[string]bool{
@@ -39,6 +39,7 @@ var strongCNAMEKeywords = map[string]bool{
 	"gcdn": true, "b-cdn": true, "bunnycdn": true, "sucuri": true,
 	"incapsula": true, "imperva": true, "adobeaemcloud": true, "mlycdn": true,
 	"cachefly": true, "netdna": true, "edgekey": true, "edgesuite": true,
+	"akamaized": true, "akamai.net": true,
 }
 
 var weakCNAMEKeywords = map[string]bool{
@@ -271,23 +272,42 @@ func isKnownCDNASN(asn, org string) bool {
 
 func detectCNAMEEvidence(chain []string) ([]string, string) {
 	var evidence []string
-	level := cdnNone
+	strong := false
+	strongEvidence := ""
+	weakEvidence := ""
 	for _, name := range chain {
 		lower := strings.ToLower(name)
+		strongKeyword := ""
+		weakKeyword := ""
 		for _, keyword := range cnameCDNSignals {
-			if !strings.Contains(lower, keyword) {
-				continue
+			if strings.Contains(lower, keyword) {
+				if strongCNAMEKeywords[keyword] && !weakCNAMEKeywords[keyword] {
+					strong = true
+					strongKeyword = keyword
+				} else if weakKeyword == "" {
+					weakKeyword = keyword
+				}
 			}
-			evidence = append(evidence, "CNAME "+name+" matches "+keyword)
-			if strongCNAMEKeywords[keyword] {
-				level = cdnConfirmed
-			} else if weakCNAMEKeywords[keyword] && level == cdnNone {
-				level = cdnSuspected
-			}
-			break
+		}
+		if strongKeyword != "" {
+			strongEvidence = "CNAME " + name + " matches " + strongKeyword
+		} else if weakKeyword != "" && weakEvidence == "" {
+			weakEvidence = "CNAME " + name + " matches " + weakKeyword
 		}
 	}
-	return evidence, level
+	if strong {
+		evidence = append(evidence, strongEvidence)
+	}
+	if weakEvidence != "" {
+		evidence = append(evidence, weakEvidence)
+	}
+	if strong {
+		return RemoveDuplicateStr(evidence), cdnConfirmed
+	}
+	if len(evidence) > 0 {
+		return RemoveDuplicateStr(evidence), cdnSuspected
+	}
+	return evidence, cdnNone
 }
 
 func detectHeaderEvidence(headers map[string]string) ([]string, string) {
@@ -350,11 +370,8 @@ func registrableDomain(host string) string {
 	return strings.Join(parts[len(parts)-2:], ".")
 }
 
-func detectCertDomainEvidence(origin, certDomain string, domains []string) []string {
+func detectCertDomainEvidence(origin, certDomain string) []string {
 	origin = strings.ToLower(strings.TrimSuffix(origin, "."))
-	if isOriginInCertSANs(origin, domains) {
-		return nil
-	}
 	originBase := registrableDomain(origin)
 	certBase := registrableDomain(strings.TrimPrefix(certDomain, "*."))
 	if originBase == "" || certDomain == "" || originBase == certBase {
@@ -363,18 +380,7 @@ func detectCertDomainEvidence(origin, certDomain string, domains []string) []str
 	return []string{"certificate domain " + certDomain + " differs from target " + origin}
 }
 
-func isOriginInCertSANs(origin string, domains []string) bool {
-	origin = strings.ToLower(strings.TrimSuffix(origin, "."))
-	for _, candidate := range domains {
-		if matchHostname(origin, strings.TrimPrefix(strings.ToLower(candidate), "*.")) ||
-			matchHostname(origin, strings.ToLower(candidate)) {
-			return true
-		}
-	}
-	return false
-}
-
-func evaluateCDN(origin, certDomain string, certDomains []string, chain []string, headers map[string]string, body string, asn, asnOrg string) CDNInfo {
+func evaluateCDN(origin, certDomain string, chain []string, headers map[string]string, body string, asn, asnOrg string) CDNInfo {
 	evidence, level := detectCNAMEEvidence(chain)
 	headerEvidence, headerLevel := detectHeaderEvidence(headers)
 	evidence = append(evidence, headerEvidence...)
@@ -382,7 +388,7 @@ func evaluateCDN(origin, certDomain string, certDomains []string, chain []string
 	bodyEvidence, bodyLevel := detectBodyEvidence(body)
 	evidence = append(evidence, bodyEvidence...)
 	level = maxCDNLevel(level, bodyLevel)
-	certEvidence := detectCertDomainEvidence(origin, certDomain, certDomains)
+	certEvidence := detectCertDomainEvidence(origin, certDomain)
 	evidence = append(evidence, certEvidence...)
 	if len(certEvidence) > 0 {
 		level = maxCDNLevel(level, cdnConfirmed)
